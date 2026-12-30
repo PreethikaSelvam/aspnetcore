@@ -1,0 +1,13 @@
+@if (ActionRan is not null)
+{
+    <EnhancedStreamingNotice Action="@ActionRan" />
+}
+
+<EnhancedStreamingActionForm Name="Delete" />
+<EnhancedStreamingActionForm Name="Archive" />
+<EnhancedStreamingActionForm Name="Share" />
+
+@code {
+    [SupplyParameterFromQuery(Name = "ran")]
+    public string? ActionRan { get; set; }
+}

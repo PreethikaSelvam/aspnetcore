@@ -115,7 +115,7 @@ function findStreamingMarkers(componentIdAsString: string): { startMarker: Comme
   const iterator = document.createNodeIterator(document, NodeFilter.SHOW_COMMENT);
   let startMarker: Comment | null;
   while ((startMarker = iterator.nextNode() as Comment | null) !== null) {
-    if (startMarker.textContent === expectedStartText) {
+    if (isStreamingMarkerForComponent(startMarker, expectedStartText)) {
       break;
     }
   }
@@ -128,10 +128,14 @@ function findStreamingMarkers(componentIdAsString: string): { startMarker: Comme
   const expectedEndText = `/bl:${componentIdAsString}`;
   let endMarker: Comment | null;
   while ((endMarker = iterator.nextNode() as Comment | null) !== null) {
-    if (endMarker.textContent === expectedEndText) {
+    if (isStreamingMarkerForComponent(endMarker, expectedEndText)) {
       break;
     }
   }
 
   return endMarker ? { startMarker, endMarker } : null;
+}
+
+function isStreamingMarkerForComponent(marker: Comment, expectedText: string): boolean {
+  return marker.textContent === expectedText || marker.textContent?.startsWith(`${expectedText}:`) === true;
 }

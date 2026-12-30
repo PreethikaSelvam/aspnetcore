@@ -2,10 +2,13 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -305,6 +308,7 @@ internal partial class EndpointHtmlRenderer
         }
 
         var renderBoundaryMarkers = allowBoundaryMarkers && componentState.StreamRendering;
+        var componentBoundaryIdentity = renderBoundaryMarkers ? GetComponentBoundaryIdentity(componentState) : null;
         var captureWriter = output as CacheViewTextWriter;
         var pausedCapture = false;
         if (captureWriter is not null && captureWriter.IsCapturing && (!CacheViewService.IsCacheableComponent(componentState.Component.GetType(), captureWriter.VaryBy) || renderBoundaryMarkers))
@@ -357,6 +361,8 @@ internal partial class EndpointHtmlRenderer
         {
             output.Write("<!--bl:");
             output.Write(componentId);
+            output.Write(':');
+            output.Write(componentBoundaryIdentity);
             output.Write("-->");
         }
 
@@ -366,6 +372,8 @@ internal partial class EndpointHtmlRenderer
         {
             output.Write("<!--/bl:");
             output.Write(componentId);
+            output.Write(':');
+            output.Write(componentBoundaryIdentity);
             output.Write("-->");
         }
 
@@ -381,6 +389,66 @@ internal partial class EndpointHtmlRenderer
         {
             captureWriter!.StartCapture();
         }
+    }
+
+    private string GetComponentBoundaryIdentity(ComponentState componentState)
+    {
+        var identity = new StringBuilder();
+        AppendComponentBoundaryIdentity(componentState, identity);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity.ToString())));
+    }
+
+    private void AppendComponentBoundaryIdentity(ComponentState componentState, StringBuilder identity)
+    {
+        if (componentState.ParentComponentState is { } parentComponentState)
+        {
+            AppendComponentBoundaryIdentity(parentComponentState, identity);
+
+            var frames = GetCurrentRenderTreeFrames(parentComponentState.ComponentId);
+            for (var i = 0; i < frames.Count; i++)
+            {
+                ref var frame = ref frames.Array[i];
+                if (frame.FrameType == RenderTreeFrameType.Component &&
+                    ReferenceEquals(frame.Component, componentState.Component))
+                {
+                    AppendIdentityPart(identity, frame.ComponentType.FullName ?? frame.ComponentType.Name);
+                    AppendIdentityPart(identity, frame.Sequence.ToString(CultureInfo.InvariantCulture));
+
+                    if (frame.ComponentKey is { } componentKey)
+                    {
+                        AppendIdentityPart(identity, componentKey.GetType().FullName ?? componentKey.GetType().Name);
+                        AppendIdentityPart(identity, FormatComponentKey(componentKey) ?? string.Empty);
+                    }
+                    else
+                    {
+                        AppendIdentityPart(identity, string.Empty);
+                    }
+
+                    return;
+                }
+            }
+
+            throw new InvalidOperationException(
+                $"The parent component state does not contain component '{componentState.Component.GetType()}'.");
+        }
+
+        AppendIdentityPart(identity, componentState.Component.GetType().FullName ?? componentState.Component.GetType().Name);
+    }
+
+    private static string? FormatComponentKey(object componentKey)
+        => componentKey switch
+        {
+            string value => value,
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => componentKey.ToString(),
+        };
+
+    private static void AppendIdentityPart(StringBuilder identity, string value)
+    {
+        identity.Append(value.Length.ToString(CultureInfo.InvariantCulture))
+            .Append(':')
+            .Append(value)
+            .Append(';');
     }
 
     // Captures frames for a live cached component from its parent's render tree

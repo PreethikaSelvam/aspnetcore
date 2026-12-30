@@ -1,0 +1,16 @@
+@using Microsoft.AspNetCore.Components.Forms
+@inject NavigationManager Navigation
+
+<form method="post" data-enhance @formname="@Name" @onsubmit="Run">
+    <AntiforgeryToken />
+    <button id="@Name.ToLowerInvariant()" type="submit">@Name</button>
+</form>
+
+@code {
+    private static int _submissionCount;
+
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    private void Run() => Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("ran", $"{Name}:{Interlocked.Increment(ref _submissionCount)}"));
+}

@@ -401,8 +401,8 @@ public class RazorComponentResultTest
 
     // We don't want these tests to be hardcoded for specific component ID numbers, so replace them all with X for assertions
     private static readonly Regex TemplateElementComponentIdRegex = new Regex("blazor-component-id=\"\\d+\"");
-    private static readonly Regex OpenBoundaryMarkerRegex = new Regex("<!--bl:\\d+-->");
-    private static readonly Regex CloseBoundaryMarkerRegex = new Regex("<!--/bl:\\d+-->");
+    private static readonly Regex OpenBoundaryMarkerRegex = new Regex("<!--bl:\\d+(?::[A-F0-9]{64})?-->");
+    private static readonly Regex CloseBoundaryMarkerRegex = new Regex("<!--/bl:\\d+(?::[A-F0-9]{64})?-->");
     private static string MaskComponentIds(string html)
     {
         html = TemplateElementComponentIdRegex.Replace(html, "blazor-component-id=\"X\"");

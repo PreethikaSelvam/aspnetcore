@@ -37,6 +37,41 @@ public class EnhancedNavigationTest : ServerTestBase<BasicTestAppServerSiteFixtu
         => InitializeAsync(BrowserFixture.StreamingContext);
 
     [Fact]
+    public void EnhancedStreamingFormPostPreservesFocusOnTheSubmittedButton()
+    {
+        Navigate($"{ServerPathBase}/forms/enhanced-streaming-focus");
+
+        var browserScript = (IJavaScriptExecutor)Browser;
+        var body = Browser.FindElement(By.TagName("body"));
+        var focusedElementId = string.Empty;
+        for (var i = 0; i < 20 && focusedElementId != "archive"; i++)
+        {
+            body.SendKeys(Keys.Tab);
+            focusedElementId = browserScript.ExecuteScript("return document.activeElement.id")?.ToString() ?? string.Empty;
+        }
+
+        Assert.Equal("archive", focusedElementId);
+        Browser.FindElement(By.Id(focusedElementId)).SendKeys(Keys.Enter);
+        Browser.True(() => Browser.Exists(By.Id("last-action")).Text.StartsWith("Archive:", StringComparison.Ordinal));
+
+        var firstResult = Browser.Exists(By.Id("last-action")).Text;
+        var focusedButtonAfterFirstSubmission = browserScript.ExecuteScript("return document.activeElement.id")?.ToString() ?? string.Empty;
+        Browser.FindElement(By.Id(focusedButtonAfterFirstSubmission)).SendKeys(Keys.Enter);
+        Browser.True(() => !string.Equals(Browser.Exists(By.Id("last-action")).Text, firstResult, StringComparison.Ordinal));
+
+        var secondResult = Browser.Exists(By.Id("last-action")).Text;
+        var focusedButtonAfterSecondSubmission = browserScript.ExecuteScript("return document.activeElement.id")?.ToString() ?? string.Empty;
+
+        Assert.True(
+            focusedElementId == "archive" &&
+            firstResult.StartsWith("Archive:", StringComparison.Ordinal) &&
+            focusedButtonAfterFirstSubmission == "archive" &&
+            secondResult.StartsWith("Archive:", StringComparison.Ordinal) &&
+            focusedButtonAfterSecondSubmission == "archive",
+            $"Expected focus and both submissions to remain on Archive. First result: '{firstResult}', first focus: '{focusedButtonAfterFirstSubmission}', second result: '{secondResult}', second focus: '{focusedButtonAfterSecondSubmission}'.");
+    }
+
+    [Fact]
     public void CanNavigateToAnotherPageWhilePreservingCommonDOMElements()
     {
         Navigate($"{ServerPathBase}/nav");

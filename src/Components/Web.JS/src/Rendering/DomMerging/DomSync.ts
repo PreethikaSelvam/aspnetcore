@@ -174,6 +174,13 @@ function treatAsMatch(destination: Node, source: Node) {
     case Node.TEXT_NODE:
       break;
     case Node.COMMENT_NODE: {
+      const destinationBoundaryIdentity = getStreamingComponentBoundaryIdentity(destination as Comment);
+      const sourceBoundaryIdentity = getStreamingComponentBoundaryIdentity(source as Comment);
+      if (destinationBoundaryIdentity && destinationBoundaryIdentity === sourceBoundaryIdentity) {
+        destination.textContent = source.textContent;
+        break;
+      }
+
       const destinationAsLogicalElement = destination as unknown as LogicalElement;
       const sourceAsLogicalElement = source as unknown as LogicalElement;
       const destinationRootDescriptor = getLogicalRootDescriptor(destinationAsLogicalElement);
@@ -296,6 +303,16 @@ function domNodeComparer(a: Node, b: Node): UpdateCost {
           ? UpdateCost.None
           : UpdateCost.Infinite;
       } else {
+        const destinationBoundaryIdentity = getStreamingComponentBoundaryIdentity(a as Comment);
+        const sourceBoundaryIdentity = getStreamingComponentBoundaryIdentity(b as Comment);
+        if (destinationBoundaryIdentity !== undefined || sourceBoundaryIdentity !== undefined) {
+          return destinationBoundaryIdentity !== null &&
+            destinationBoundaryIdentity !== undefined &&
+            destinationBoundaryIdentity === sourceBoundaryIdentity
+            ? UpdateCost.None
+            : UpdateCost.Infinite;
+        }
+
         // We're willing to update non-component comment nodes in place, but treat the update operation as being
         // as costly as an insertion or deletion
         return a.textContent === b.textContent ? UpdateCost.None : UpdateCost.Some;
@@ -329,6 +346,15 @@ function domNodeComparer(a: Node, b: Node): UpdateCost {
       // For anything else we know nothing, so the risk-averse choice is to say we can't retain or update the old value
       return UpdateCost.Infinite;
   }
+}
+
+function getStreamingComponentBoundaryIdentity(comment: Comment): string | null | undefined {
+  const match = /^(\/?)bl:\d+(?::([0-9A-F]{64}))?$/.exec(comment.textContent ?? '');
+  if (!match) {
+    return undefined;
+  }
+
+  return match[2] ? `${match[1]}:${match[2]}` : null;
 }
 
 function upgradeComponentCommentsToLogicalRootComments(root: Node): ComponentDescriptor[] {
