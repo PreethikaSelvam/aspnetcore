@@ -8,7 +8,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -28,6 +27,7 @@ internal partial class EndpointHtmlRenderer
     private bool _isHandlingErrors;
     private bool _isReExecuted;
     private bool _browserConfigurationEmitted;
+    private string? _boundaryIdentityNonce;
 
     public void InitializeStreamingRenderingFraming(HttpContext httpContext, bool isErrorHandler, bool isReExecuted)
     {
@@ -267,6 +267,8 @@ internal partial class EndpointHtmlRenderer
 
     protected override void RenderChildComponent(TextWriter output, ref RenderTreeFrame componentFrame)
     {
+        RecordPositionInParent(ref componentFrame);
+
         var componentId = componentFrame.ComponentId;
         var sequenceAndKey = new SequenceAndKey(componentFrame.Sequence, componentFrame.ComponentKey);
         WriteComponentHtml(componentId, output, allowBoundaryMarkers: true, sequenceAndKey);
@@ -391,56 +393,90 @@ internal partial class EndpointHtmlRenderer
         }
     }
 
-    private string GetComponentBoundaryIdentity(ComponentState componentState)
+    // Like the component ID, the identity is fixed for the lifetime of the component instance. Unlike the component ID,
+    // it doesn't depend on creation order, so it can also match the same component in a different response.
+    private string GetComponentBoundaryIdentity(EndpointComponentState componentState)
+        => componentState.BoundaryIdentity ??= ComputeComponentBoundaryIdentity(componentState);
+
+    private string ComputeComponentBoundaryIdentity(EndpointComponentState componentState)
     {
         var identity = new StringBuilder();
-        AppendComponentBoundaryIdentity(componentState, identity);
+
+        if (componentState.ParentComponentState is EndpointComponentState parentComponentState)
+        {
+            if (componentState.PositionInParent is null)
+            {
+                // The parent's output hasn't been written since this component was added (e.g., the parent isn't streaming).
+                // Record all the siblings at once so that we don't scan the parent's frames again for each of them.
+                RecordChildPositions(parentComponentState);
+            }
+
+            var (componentType, sequence, componentKey) = componentState.PositionInParent
+                ?? throw new InvalidOperationException(
+                    $"The parent component state does not contain component '{componentState.Component.GetType()}'.");
+
+            AppendIdentityPart(identity, GetComponentBoundaryIdentity(parentComponentState));
+            AppendIdentityPart(identity, componentType.FullName ?? componentType.Name);
+            AppendIdentityPart(identity, sequence.ToString(CultureInfo.InvariantCulture));
+            AppendComponentKey(identity, componentKey, componentState.ComponentId);
+        }
+        else
+        {
+            var componentType = componentState.Component.GetType();
+            AppendIdentityPart(identity, componentType.FullName ?? componentType.Name);
+        }
+
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity.ToString())));
     }
 
-    private void AppendComponentBoundaryIdentity(ComponentState componentState, StringBuilder identity)
+    private void RecordChildPositions(EndpointComponentState parentComponentState)
     {
-        if (componentState.ParentComponentState is { } parentComponentState)
+        var frames = GetCurrentRenderTreeFrames(parentComponentState.ComponentId);
+        for (var i = 0; i < frames.Count; i++)
         {
-            AppendComponentBoundaryIdentity(parentComponentState, identity);
-
-            var frames = GetCurrentRenderTreeFrames(parentComponentState.ComponentId);
-            for (var i = 0; i < frames.Count; i++)
+            ref var frame = ref frames.Array[i];
+            if (frame.FrameType == RenderTreeFrameType.Component)
             {
-                ref var frame = ref frames.Array[i];
-                if (frame.FrameType == RenderTreeFrameType.Component &&
-                    ReferenceEquals(frame.Component, componentState.Component))
-                {
-                    AppendIdentityPart(identity, frame.ComponentType.FullName ?? frame.ComponentType.Name);
-                    AppendIdentityPart(identity, frame.Sequence.ToString(CultureInfo.InvariantCulture));
-
-                    if (frame.ComponentKey is { } componentKey)
-                    {
-                        AppendIdentityPart(identity, componentKey.GetType().FullName ?? componentKey.GetType().Name);
-                        AppendIdentityPart(identity, FormatComponentKey(componentKey) ?? string.Empty);
-                    }
-                    else
-                    {
-                        AppendIdentityPart(identity, string.Empty);
-                    }
-
-                    return;
-                }
+                RecordPositionInParent(ref frame);
             }
-
-            throw new InvalidOperationException(
-                $"The parent component state does not contain component '{componentState.Component.GetType()}'.");
         }
-
-        AppendIdentityPart(identity, componentState.Component.GetType().FullName ?? componentState.Component.GetType().Name);
     }
 
-    private static string? FormatComponentKey(object componentKey)
+    private void RecordPositionInParent(ref RenderTreeFrame componentFrame)
+    {
+        var componentState = (EndpointComponentState)GetComponentState(componentFrame.ComponentId);
+        componentState.PositionInParent ??= (componentFrame.ComponentType, componentFrame.Sequence, componentFrame.ComponentKey);
+    }
+
+    private void AppendComponentKey(StringBuilder identity, object? componentKey, int componentId)
+    {
+        if (componentKey is null)
+        {
+            AppendIdentityPart(identity, string.Empty);
+        }
+        else if (FormatStableKey(componentKey) is { } stableKey)
+        {
+            AppendIdentityPart(identity, componentKey.GetType().FullName ?? componentKey.GetType().Name);
+            AppendIdentityPart(identity, stableKey);
+        }
+        else
+        {
+            // Arbitrary objects can be unequal and still have the same string representation, so there's no value we can
+            // use to recognize them in another response. The component ID distinguishes them within this response, and
+            // the nonce prevents an accidental match with an unrelated component in another one.
+            AppendIdentityPart(identity, _boundaryIdentityNonce ??= Guid.NewGuid().ToString("N"));
+            AppendIdentityPart(identity, componentId.ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    private static string? FormatStableKey(object componentKey)
         => componentKey switch
         {
-            string value => value,
-            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
-            _ => componentKey.ToString(),
+            // The default formats for these types drop precision, which would make distinct keys look the same
+            DateTime value => value.Ticks.ToString(CultureInfo.InvariantCulture),
+            DateTimeOffset value => value.UtcTicks.ToString(CultureInfo.InvariantCulture),
+            TimeOnly value => value.Ticks.ToString(CultureInfo.InvariantCulture),
+            _ => ComponentKeyHelper.FormatSerializableKey(componentKey),
         };
 
     private static void AppendIdentityPart(StringBuilder identity, string value)

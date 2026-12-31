@@ -20,6 +20,25 @@ describe('DomSync', () => {
     expect(destination.content.firstElementChild).toBe(retainedElement);
   });
 
+  test('should retain streaming components when a sibling is inserted before them', () => {
+    // Arrange
+    const component = (id: number, identity: string, name: string) =>
+      `<!--bl:${id}:${identity.repeat(64)}--><button>${name}</button><!--/bl:${id}:${identity.repeat(64)}-->`;
+    const destination = makeExistingContent(component(1, 'A', 'first') + component(2, 'B', 'second'));
+    const newContent = makeNewContent(component(3, 'C', 'inserted') + component(1, 'A', 'first') + component(2, 'B', 'second'));
+    const newContentHtml = toHtml(newContent);
+    const oldNodes = toNodeArray(destination);
+
+    // Act
+    synchronizeDomContent(destination, newContent);
+    const newNodes = toNodeArray(destination);
+
+    // Assert
+    expect(toHtml(newNodes)).toEqual(newContentHtml);
+    expect(newNodes[4]).toBe(oldNodes[1]);
+    expect(newNodes[7]).toBe(oldNodes[4]);
+  });
+
   test('should remove everything if new content is empty', () => {
     // Arrange
     const destination = makeExistingContent(`

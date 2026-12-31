@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Components.Endpoints.Forms;
 using Microsoft.AspNetCore.Components.Endpoints.Tests.TestComponents;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.AspNetCore.Components.Infrastructure;
+using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
@@ -397,6 +398,122 @@ public class RazorComponentResultTest
         Assert.EndsWith(
             "<blazor-ssr><template blazor-component-id=\"X\">Loaded</template><blazor-ssr-end></blazor-ssr-end></blazor-ssr>",
             MaskComponentIds(html));
+    }
+
+    [Fact]
+    public async Task StreamingBoundaryIdentities_DistinguishObjectKeys_WhenSiblingIsInserted()
+    {
+        // These keys are unequal but all have the same ToString() value
+        var first = new ObjectKey();
+        var second = new ObjectKey();
+        var inserted = new ObjectKey();
+
+        var (initial, updated) = await GetKeyedItemBoundaryIdentitiesAsync([first, second], [inserted, first, second]);
+
+        Assert.Equal(2, initial.Distinct().Count());
+        Assert.Equal(3, updated.Distinct().Count());
+        Assert.Equal(initial, updated.Skip(1));
+    }
+
+    [Fact]
+    public async Task StreamingBoundaryIdentities_DistinguishTimeKeys_ThatDifferOnlyByTicks()
+    {
+        var dateTime = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        object[] keys =
+        [
+            dateTime,
+            dateTime.AddTicks(1),
+            new DateTimeOffset(dateTime),
+            new DateTimeOffset(dateTime.AddTicks(1)),
+            new TimeOnly(12, 0),
+            new TimeOnly(12, 0).Add(TimeSpan.FromTicks(1)),
+        ];
+
+        var (initial, updated) = await GetKeyedItemBoundaryIdentitiesAsync(keys, keys);
+
+        Assert.Equal(keys.Length, initial.Distinct().Count());
+        Assert.Equal(initial, updated);
+    }
+
+    [Fact]
+    public async Task StreamingBoundaryIdentities_MatchAcrossResponses_OnlyForStableKeys()
+    {
+        var objectKey = new ObjectKey();
+
+        var (firstResponse, _) = await GetKeyedItemBoundaryIdentitiesAsync(["a", 1, objectKey], []);
+        var (secondResponse, _) = await GetKeyedItemBoundaryIdentitiesAsync(["inserted", "a", 1, objectKey], []);
+
+        Assert.Equal(firstResponse[0], secondResponse[1]);
+        Assert.Equal(firstResponse[1], secondResponse[2]);
+        Assert.DoesNotContain(firstResponse[2], secondResponse);
+    }
+
+    private static async Task<(string[] Initial, string[] Updated)> GetKeyedItemBoundaryIdentitiesAsync(object[] initialKeys, object[] updatedKeys)
+    {
+        var tcs = new TaskCompletionSource();
+        var httpContext = GetTestHttpContext();
+        var responseBody = new MemoryStream();
+        httpContext.Response.Body = responseBody;
+
+        var result = new RazorComponentResult(typeof(StreamingKeyedList), new Dictionary<string, object>
+        {
+            { nameof(StreamingKeyedList.LoadingTask), tcs.Task },
+            { nameof(StreamingKeyedList.InitialKeys), initialKeys },
+            { nameof(StreamingKeyedList.UpdatedKeys), updatedKeys },
+        });
+        var completionTask = result.ExecuteAsync(httpContext);
+        await WaitForContentWrittenAsync(responseBody);
+        tcs.SetResult();
+        await completionTask;
+
+        var parts = GetStringContent(responseBody).Split("<blazor-ssr>");
+        Assert.Equal(2, parts.Length);
+
+        // The initial output also has a marker for the list itself, whereas the update identifies it on the <template>
+        return (GetIdentities(parts[0])[1..], GetIdentities(parts[1]));
+
+        static string[] GetIdentities(string html)
+            => Regex.Matches(html, "<!--bl:\\d+:([A-F0-9]{64})-->").Select(match => match.Groups[1].Value).ToArray();
+    }
+
+    private sealed class ObjectKey
+    {
+    }
+
+    [StreamRendering]
+    private sealed class StreamingKeyedList : ComponentBase
+    {
+        private object[] _keys;
+
+        [Parameter]
+        public Task LoadingTask { get; set; }
+
+        [Parameter]
+        public object[] InitialKeys { get; set; }
+
+        [Parameter]
+        public object[] UpdatedKeys { get; set; }
+
+        protected override async Task OnInitializedAsync()
+        {
+            _keys = InitialKeys;
+            await LoadingTask;
+            _keys = UpdatedKeys;
+        }
+
+        protected override void BuildRenderTree(RenderTreeBuilder builder)
+        {
+            foreach (var key in _keys)
+            {
+                builder.OpenComponent<KeyedItem>(0);
+                builder.SetKey(key);
+                builder.CloseComponent();
+            }
+        }
+    }
+
+    private sealed class KeyedItem : ComponentBase
+    {
     }
 
     // We don't want these tests to be hardcoded for specific component ID numbers, so replace them all with X for assertions

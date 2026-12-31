@@ -66,6 +66,11 @@ internal sealed class EndpointComponentState : ComponentState
 
     public bool StreamRendering { get; }
 
+    // Where the parent rendered this component. Recorded once, so streaming boundary identities don't have to search for it.
+    internal (Type ComponentType, int Sequence, object? Key)? PositionInParent { get; set; }
+
+    internal string? BoundaryIdentity { get; set; }
+
     protected override object? GetComponentKey()
     {
         if (ParentComponentState != null && ParentComponentState.Component is SSRRenderModeBoundary boundary)
